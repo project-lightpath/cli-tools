@@ -11,9 +11,12 @@ built as one Go binary in one container image.
 cmd/tssc/            single entrypoint
 internal/
   cli/               subcommand wiring, flag surface, env fallbacks
+  imageref/          image-reference syntax used by the sbom subcommand
+  maven/             pom parsing for tssc bump maven
+  sbom/              CycloneDX merging and image labels (tssc sbom ...)
   tekton/            result files, CA bundle
   version/           build metadata stamped in by the linker
-tekton/tasks/        thin Task wrappers that exec the binary
+chart/tssc-tasks/    Helm chart: Task wrappers around the binary and the tools
 ```
 
 The image also installs busybox-style symlinks, so a Task can call
@@ -27,8 +30,12 @@ The image also installs busybox-style symlinks, so a Task can call
   per command.
 - Tekton results are written to `/tekton/results` when it exists, and
   skipped otherwise.
-- Tasks in `tekton/tasks/` map params to flags and nothing else — no
-  `script:` blocks.
+- Task wrappers run the tools from their own images and call `tssc` for the
+  logic. Tool invocation (buildah, syft) stays as task steps, each with its
+  own image configurable through the chart values; the logic that needs
+  tests (SBOM merge, image labels) is `tssc` subcommands. They live as chart
+  templates in `chart/tssc-tasks/`, one source of truth, rather than as
+  loose YAML next to a separate chart copy.
 
 ## Published image
 
@@ -48,6 +55,27 @@ the publish job's summary:
 ```yaml
 image: quay.io/project-lightpath/tssc-cli-tools@sha256:...
 ```
+
+The task's other step images (buildah, syft) are digest-pinned in the
+chart's `values.yaml`. The syft default is the Red Hat GA package on
+`registry.access.redhat.com` (`hi/syft`, component hummingbird); that
+registry is anonymous, so a TaskRun needs no registry credentials to pull
+it. Override `syftImage` in the chart values to point the task at a
+different scanner, or bump its digest to upgrade.
+
+## Published chart
+
+The Task wrappers ship as the [`tssc-tasks`][chart] Helm chart, published as
+an OCI artifact to `quay.io/project-lightpath/tssc-tasks` on `v*` tags,
+versioned in lockstep with the image (CI refuses a release whose tag does not
+match `Chart.yaml`). Consume it pinned by version, e.g.:
+
+    helm pull oci://quay.io/project-lightpath/tssc-tasks --version 0.1.0
+
+See `chart/tssc-tasks/README.md` for the values (the tssc image reference,
+its digest pin, and the buildah and syft step images).
+
+[chart]: chart/tssc-tasks/
 
 ## Development
 
