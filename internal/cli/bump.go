@@ -131,6 +131,14 @@ func runBumpMaven(cmd *cobra.Command, o *bumpOpts) error {
 		return fmt.Errorf("--package must be groupId:artifactId, got %q", o.pkg)
 	}
 
+	// An explicitly supplied empty --from looks like a drift check but
+	// silently matches any current version. The remediation Task always
+	// passes the flag, so a missing CURRENT_VERSION must fail here rather
+	// than disarm the check. Omitting --from entirely stays valid.
+	if cmd.Flags().Changed("from") && o.from == "" {
+		return fmt.Errorf("--from must not be empty; omit the flag to match by coordinates only")
+	}
+
 	proj, err := maven.Load(o.repo)
 	if err != nil {
 		return err

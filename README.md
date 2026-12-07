@@ -49,6 +49,12 @@ the publish job's summary:
 image: quay.io/project-lightpath/tssc-cli-tools@sha256:...
 ```
 
+The digest-pinned consumer is
+[`tssc-bump-maven`][consumer] in tssc-validated-pattern; update that Task's
+digest when you publish.
+
+[consumer]: https://github.com/project-lightpath/tssc-validated-pattern/blob/main/pipelines/tasks/tssc-bump-maven.yaml
+
 ## Development
 
 ```
