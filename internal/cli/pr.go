@@ -437,13 +437,24 @@ func reportPR(cmd *cobra.Command, o *prOpts, res prResult) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(res)
 	}
-	fmt.Fprintf(out, "branch: %s (committed: %t)\n", res.Branch, res.Committed)
-	if res.Action == "dry-run" {
-		fmt.Fprintln(out, "dry-run: branch prepared, no push and no pull request")
-		return nil
+	// Collect the first write error rather than ignoring every one, the same
+	// deal as bump's report: a report that silently vanished because stdout
+	// was a closed pipe must not look like a successful run.
+	var writeErr error
+	line := func(format string, args ...any) {
+		if writeErr != nil {
+			return
+		}
+		_, writeErr = fmt.Fprintf(out, format, args...)
 	}
-	fmt.Fprintf(out, "pull request %s: #%d\n%s\n", res.Action, res.PRNumber, res.PRURL)
-	return nil
+
+	line("branch: %s (committed: %t)\n", res.Branch, res.Committed)
+	if res.Action == "dry-run" {
+		line("dry-run: branch prepared, no push and no pull request\n")
+		return writeErr
+	}
+	line("pull request %s: #%d\n%s\n", res.Action, res.PRNumber, res.PRURL)
+	return writeErr
 }
 
 // persistentResultsDir reads the --results-dir persistent flag.

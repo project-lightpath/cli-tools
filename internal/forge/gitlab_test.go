@@ -71,7 +71,7 @@ func newGitLabTestServer(t *testing.T) (*httptest.Server, *gitlabRecorder) {
 	// A project that always rejects, to see auth failures surface.
 	mux.HandleFunc("/api/v4/projects/denied%2Fapp/merge_requests", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		io.WriteString(w, `{"message":"401 Unauthorized"}`)
+		_, _ = io.WriteString(w, `{"message":"401 Unauthorized"}`)
 	})
 
 	srv := httptest.NewServer(mux)

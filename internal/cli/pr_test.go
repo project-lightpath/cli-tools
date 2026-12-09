@@ -67,19 +67,19 @@ func newPRTestEnv(t *testing.T) *prTestEnv {
 		case http.MethodGet:
 			head := r.URL.Query().Get("head")
 			if env.openHead != "" && head == env.openHead {
-				io.WriteString(w, `[{"number":7,"html_url":"https://forge/acme/app/pull/7","state":"open","title":"t"}]`)
+				_, _ = io.WriteString(w, `[{"number":7,"html_url":"https://forge/acme/app/pull/7","state":"open","title":"t"}]`)
 				return
 			}
-			io.WriteString(w, `[]`)
+			_, _ = io.WriteString(w, `[]`)
 		case http.MethodPost:
 			env.forge.createCalls++
-			io.WriteString(w, `{"number":42,"html_url":"https://forge/acme/app/pull/42","state":"open"}`)
+			_, _ = io.WriteString(w, `{"number":42,"html_url":"https://forge/acme/app/pull/42","state":"open"}`)
 		}
 	})
 	mux.HandleFunc("/repos/acme/app/pulls/7", func(w http.ResponseWriter, r *http.Request) {
 		env.forge.record(r)
 		env.forge.updateCalls++
-		io.WriteString(w, `{"number":7,"html_url":"https://forge/acme/app/pull/7","state":"open"}`)
+		_, _ = io.WriteString(w, `{"number":7,"html_url":"https://forge/acme/app/pull/7","state":"open"}`)
 	})
 
 	// GitLab-shaped routes over the same repository, so the same environment
@@ -89,19 +89,19 @@ func newPRTestEnv(t *testing.T) *prTestEnv {
 		switch r.Method {
 		case http.MethodGet:
 			if env.openHead != "" && r.URL.Query().Get("source_branch") == env.openHead {
-				io.WriteString(w, `[{"iid":7,"web_url":"https://forge/acme/app/-/merge_requests/7","state":"opened"}]`)
+				_, _ = io.WriteString(w, `[{"iid":7,"web_url":"https://forge/acme/app/-/merge_requests/7","state":"opened"}]`)
 				return
 			}
-			io.WriteString(w, `[]`)
+			_, _ = io.WriteString(w, `[]`)
 		case http.MethodPost:
 			env.forge.createCalls++
-			io.WriteString(w, `{"iid":42,"web_url":"https://forge/acme/app/-/merge_requests/42","state":"opened"}`)
+			_, _ = io.WriteString(w, `{"iid":42,"web_url":"https://forge/acme/app/-/merge_requests/42","state":"opened"}`)
 		}
 	})
 	mux.HandleFunc("/api/v4/projects/acme%2Fapp/merge_requests/7", func(w http.ResponseWriter, r *http.Request) {
 		env.forge.record(r)
 		env.forge.updateCalls++
-		io.WriteString(w, `{"iid":7,"web_url":"https://forge/acme/app/-/merge_requests/7","state":"opened"}`)
+		_, _ = io.WriteString(w, `{"iid":7,"web_url":"https://forge/acme/app/-/merge_requests/7","state":"opened"}`)
 	})
 	env.srv = httptest.NewServer(mux)
 	t.Cleanup(env.srv.Close)
@@ -329,7 +329,7 @@ func TestPRCreateAuthFailureIsClear(t *testing.T) {
 	// Point at a URL that answers 401 on every route.
 	denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		io.WriteString(w, `{"message":"Bad credentials"}`)
+		_, _ = io.WriteString(w, `{"message":"Bad credentials"}`)
 	}))
 	t.Cleanup(denied.Close)
 

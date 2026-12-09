@@ -71,7 +71,7 @@ func newGitHubTestServer(t *testing.T) (*httptest.Server, *githubRecorder) {
 	// An endpoint that always rejects, to see auth failures surface.
 	mux.HandleFunc("/repos/acme/denied/pulls", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		io.WriteString(w, `{"message":"Bad credentials"}`)
+		_, _ = io.WriteString(w, `{"message":"Bad credentials"}`)
 	})
 
 	srv := httptest.NewServer(mux)
