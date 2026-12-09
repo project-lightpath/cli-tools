@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -51,8 +52,15 @@ func (g *GitHub) FindOpenPR(ctx context.Context, head string) (*PullRequest, err
 	// The list endpoint filters server-side by head and state; GitHub wants
 	// the head qualified with the owner of the fork the branch lives in.
 	// We only push to the same repository, so the slug's owner is it.
+	// The query is built with url.Values so the head value -- which contains
+	// a colon and may contain any ref-legal character, '+' included -- is
+	// encoded; a hand-built query string would turn '+' into a space and
+	// silently miss existing PRs.
 	owner, _, _ := strings.Cut(g.slug, "/")
-	path := fmt.Sprintf("/repos/%s/pulls?head=%s:%s&state=open", g.slug, owner, head)
+	q := url.Values{}
+	q.Set("head", owner+":"+head)
+	q.Set("state", "open")
+	path := "/repos/" + g.slug + "/pulls?" + q.Encode()
 
 	var prs []ghPR
 	if err := g.do(ctx, http.MethodGet, path, nil, &prs); err != nil {

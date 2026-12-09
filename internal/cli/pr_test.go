@@ -364,26 +364,50 @@ func TestRemediationBranchDeterminism(t *testing.T) {
 }
 
 func TestSlugFromRemote(t *testing.T) {
-	for url, want := range map[string]string{
-		"https://github.com/acme/app.git":    "acme/app",
-		"https://github.com/acme/app":        "acme/app",
-		"git@github.com:acme/app.git":        "acme/app",
-		"https://forge.example.com/acme/app": "acme/app",
+	for _, tc := range []struct {
+		url, forge, want string
+	}{
+		{"https://github.com/acme/app.git", "github", "acme/app"},
+		{"https://github.com/acme/app", "github", "acme/app"},
+		{"git@github.com:acme/app.git", "github", "acme/app"},
+		{"ssh://git@forge.example.com/acme/app.git", "github", "acme/app"},
+		{"https://forge.example.com/acme/app", "github", "acme/app"},
+		// GitLab allows nested groups; the remote path is the project path.
+		{"https://gitlab.com/group/sub/app.git", "gitlab", "group/sub/app"},
+		{"git@gitlab.com:group/sub/app.git", "gitlab", "group/sub/app"},
 	} {
-		got, err := slugFromRemote(url)
+		got, err := slugFromRemote(tc.url, tc.forge)
 		if err != nil {
-			t.Errorf("%s: %v", url, err)
+			t.Errorf("%s (%s): %v", tc.url, tc.forge, err)
 			continue
 		}
-		if got != want {
-			t.Errorf("slugFromRemote(%q) = %q, want %q", url, got, want)
+		if got != tc.want {
+			t.Errorf("slugFromRemote(%q, %s) = %q, want %q", tc.url, tc.forge, got, tc.want)
 		}
 	}
-	if _, err := slugFromRemote("/tmp/some-bare-dir"); err == nil {
+
+	if _, err := slugFromRemote("/tmp/some-bare-dir", "github"); err == nil {
 		t.Error("expected an error for an unparseable remote")
 	}
-	if _, err := slugFromRemote("file:///tmp/some-bare-dir"); err == nil {
+	if _, err := slugFromRemote("file:///tmp/some-bare-dir", "github"); err == nil {
 		t.Error("expected an error for a file:// remote")
+	}
+	// GitHub is owner/repo exactly; nested paths are a GitLab concept.
+	if _, err := slugFromRemote("https://gitlab.com/group/sub/app.git", "github"); err == nil {
+		t.Error("expected an error for a three-segment path on github")
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	got := redactURL("https://user:sekrit@github.com/acme/app.git")
+	if strings.Contains(got, "sekrit") {
+		t.Errorf("credentials leaked: %q", got)
+	}
+	if !strings.Contains(got, "github.com/acme/app.git") {
+		t.Errorf("rest of the URL mangled: %q", got)
+	}
+	if got := redactURL("https://github.com/acme/app.git"); got != "https://github.com/acme/app.git" {
+		t.Errorf("URL without credentials changed: %q", got)
 	}
 }
 

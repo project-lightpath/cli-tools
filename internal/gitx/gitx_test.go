@@ -99,37 +99,124 @@ func TestStageSpecificFiles(t *testing.T) {
 	}
 }
 
-func TestCheckoutBranchCreatesAndReuses(t *testing.T) {
+func TestCheckoutBranchCarriesUncommittedChanges(t *testing.T) {
 	r, dir := newRepo(t)
+	modify(t, dir, "pom.xml") // the uncommitted manifest bump
 
+	// Creating the branch keeps the working-tree change: the bump must
+	// survive into the branch commit.
 	if err := r.CheckoutBranch("remediation/cve-1"); err != nil {
 		t.Fatalf("create branch: %v", err)
 	}
 	if b, _ := r.CurrentBranch(); b != "remediation/cve-1" {
 		t.Errorf("on branch %q", b)
 	}
-
-	// Move main ahead so a *resetting* checkout would lose the new commit;
-	// the code must reuse the existing branch instead.
-	modify(t, dir, "pom.xml")
-	if err := r.Stage(nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Commit("on branch"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.CheckoutBranch("main"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.CheckoutBranch("remediation/cve-1"); err != nil {
-		t.Fatalf("reuse branch: %v", err)
-	}
-	log, err := r.Run("log", "--oneline", "-1")
+	status, err := r.Run("status", "--porcelain")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(log, "on branch") {
-		t.Errorf("branch was reset or lost its commit; log = %q", log)
+	if status != "M pom.xml" {
+		t.Errorf("uncommitted change lost across branch creation; status = %q", status)
+	}
+
+	// Re-running while already on the branch is a no-op.
+	if err := r.CheckoutBranch("remediation/cve-1"); err != nil {
+		t.Fatalf("no-op checkout: %v", err)
+	}
+	if status, _ := r.Run("status", "--porcelain"); status != "M pom.xml" {
+		t.Errorf("no-op checkout changed the tree; status = %q", status)
+	}
+}
+
+func TestIntegrateRemoteKeepsPushFastForward(t *testing.T) {
+	r, dir := newRepo(t)
+
+	remote := t.TempDir()
+	if _, err := r.Run("init", "--bare", "-b", "main", remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run("remote", "add", "origin", remote); err != nil {
+		t.Fatal(err)
+	}
+	branch := "remediation/cve-1"
+
+	// First run: commit the bump on the branch and push it.
+	if err := r.CheckoutBranch(branch); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "pom.xml"), "bump1")
+	if err := r.Stage(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit("first bump"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Push("origin", branch, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second run from a fresh-clone-equivalent state: the local branch is
+	// recreated from main (checkout -B), carrying a NEW change (say, a
+	// generated test file). Without integrating the remote branch, the push
+	// would be a non-fast-forward and git would reject it.
+	if _, err := r.Run("checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckoutBranch(branch); err != nil { // resets to main
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "src", "test", "Gen.java"), "generated")
+	if err := r.Stage(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit("add generated test"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.IntegrateRemote("origin", branch, ""); err != nil {
+		t.Fatalf("IntegrateRemote: %v", err)
+	}
+	if err := r.Push("origin", branch, ""); err != nil {
+		t.Fatalf("push after integration: %v", err)
+	}
+
+	// The remote branch must now hold both commits; git log lists newest
+	// first, so the generated-test commit must appear before the first bump.
+	log, err := r.Run("--git-dir", remote, "log", "--format=%s", branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log, "add generated test") || !strings.Contains(log, "first bump") {
+		t.Errorf("remote branch log = %q, want both commits", log)
+	}
+	if strings.Index(log, "add generated test") > strings.Index(log, "first bump") {
+		t.Errorf("commits out of order on the remote: %q", log)
+	}
+}
+
+func TestIntegrateRemoteNoRemoteBranch(t *testing.T) {
+	r, _ := newRepo(t)
+	remote := t.TempDir()
+	if _, err := r.Run("init", "--bare", "-b", "main", remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run("remote", "add", "origin", remote); err != nil {
+		t.Fatal(err)
+	}
+
+	// First run: no remote branch exists; integration must be a clean no-op.
+	if err := r.IntegrateRemote("origin", "remediation/cve-1", ""); err != nil {
+		t.Errorf("first-run integration: %v", err)
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

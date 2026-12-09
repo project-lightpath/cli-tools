@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -13,26 +16,30 @@ import (
 	"github.com/project-lightpath/cli-tools/internal/tekton"
 )
 
+// forgeTimeout bounds all forge API calls in one run. Generous, because a
+// forge can be slow; finite, because a hung connection must fail the task
+// and let Tekton retry rather than hold the step forever.
+const forgeTimeout = 2 * time.Minute
+
 // prOpts carries the flag surface of `tssc pr create`.
 type prOpts struct {
-	repo     string
-	cve      string
-	ticket   string
-	pkg      string
-	version  string
-	files    []string
-	branch   string
-	base     string
-	title    string
-	body     string
-	remote   string
-	forge    string
-	apiURL   string
-	slug     string
-	token    string
-	dryRun   bool
-	asJSON   bool
-	forceNew bool
+	repo    string
+	cve     string
+	ticket  string
+	pkg     string
+	version string
+	files   []string
+	branch  string
+	base    string
+	title   string
+	body    string
+	remote  string
+	forge   string
+	apiURL  string
+	slug    string
+	token   string
+	dryRun  bool
+	asJSON  bool
 }
 
 func newPRCmd() *cobra.Command {
@@ -97,8 +104,6 @@ without changing this command.`,
 	f.StringVar(&o.token, "token", "", "forge API token (env FORGE_TOKEN)")
 	f.BoolVar(&o.dryRun, "dry-run", false, "do everything except push and open the pull request")
 	f.BoolVar(&o.asJSON, "json", false, "emit the result as JSON")
-	f.BoolVar(&o.forceNew, "force-new", false,
-		"open a new pull request even when one is already open for the branch (default: update the existing one)")
 
 	return cmd
 }
@@ -177,7 +182,16 @@ func runPRCreate(cmd *cobra.Command, o *prOpts) error {
 		return reportPR(cmd, o, res)
 	}
 
-	if err := repo.Push(o.remote, branch, pushHeader(o, remoteURL)); err != nil {
+	header := pushHeader(o, remoteURL)
+
+	// A previous run may have pushed this branch (that is the whole
+	// idempotency design); replay this run's commit on top of the pushed one
+	// so the push is a fast-forward instead of a rejected divergence.
+	if err := repo.IntegrateRemote(o.remote, branch, header); err != nil {
+		return err
+	}
+
+	if err := repo.Push(o.remote, branch, header); err != nil {
 		return fmt.Errorf("pushing %s to %s: %w", branch, o.remote, err)
 	}
 	res.Pushed = true
@@ -186,7 +200,10 @@ func runPRCreate(cmd *cobra.Command, o *prOpts) error {
 	if err != nil {
 		return err
 	}
-	ctx := cmd.Context()
+	// A deadline, not just a context: a hung forge connection must fail the
+	// task so Tekton retries it, not hold the pipeline step forever.
+	ctx, cancel := context.WithTimeout(cmd.Context(), forgeTimeout)
+	defer cancel()
 
 	existing, err := f.FindOpenPR(ctx, branch)
 	if err != nil && err != forge.ErrNoOpenPR {
@@ -195,21 +212,18 @@ func runPRCreate(cmd *cobra.Command, o *prOpts) error {
 
 	body := defaultBody(o, remoteURL)
 
-	switch {
-	case existing != nil && !o.forceNew:
+	if existing != nil {
 		// Idempotency: the open PR for this branch is the remediation PR.
 		// Refresh its description so it reflects this run's context, and
-		// report the existing PR rather than opening a duplicate.
+		// report the existing PR rather than opening a duplicate. Opening a
+		// second PR for the same branch is not supported, by design.
 		pr, err := f.UpdatePR(ctx, existing.Number, title, body)
 		if err != nil {
 			return fmt.Errorf("updating pull request #%d: %w", existing.Number, err)
 		}
 		res.Action = "updated"
 		res.PRNumber, res.PRURL = pr.Number, pr.URL
-	case existing != nil && o.forceNew:
-		return fmt.Errorf("pull request #%d is already open for branch %s; refusing to open a duplicate (drop --force-new to update it)",
-			existing.Number, branch)
-	default:
+	} else {
 		pr, err := f.CreatePR(ctx, forge.CreateRequest{Title: title, Body: body, Head: branch, Base: base})
 		if err != nil {
 			return fmt.Errorf("opening pull request for branch %s: %w", branch, err)
@@ -282,7 +296,7 @@ func validateBranch(branch string) error {
 	return nil
 }
 
-// resolveSlug determines the owner/repo identifier the forge API needs. An
+// resolveSlug determines the repository path the forge API needs. An
 // explicit --slug wins; otherwise it is parsed out of the git remote URL.
 func resolveSlug(o *prOpts, repo *gitx.Repo) (slug, remoteURL string, err error) {
 	remoteURL, err = repo.RemoteURL(o.remote)
@@ -292,44 +306,68 @@ func resolveSlug(o *prOpts, repo *gitx.Repo) (slug, remoteURL string, err error)
 	if o.slug != "" {
 		return o.slug, remoteURL, nil
 	}
-	slug, err = slugFromRemote(remoteURL)
+	slug, err = slugFromRemote(remoteURL, o.forge)
 	if err != nil {
 		return "", "", fmt.Errorf("--slug is required: %w", err)
 	}
 	return slug, remoteURL, nil
 }
 
-// slugFromRemote extracts "owner/repo" from an HTTPS or SSH git remote URL.
-// Local paths (plain or file://) are rejected: they name no forge repository,
-// and silently deriving "tmp/repo-123" from a temp dir would send the PR to a
-// place nobody can see.
-func slugFromRemote(url string) (string, error) {
-	s := url
+// slugFromRemote extracts the repository path from a git remote URL:
+// "owner/repo" for GitHub, "group/subgroup/repo" for GitLab (nested groups
+// are legal there). Local paths (plain or file://) are rejected: they name no
+// forge repository, and silently deriving "tmp/repo-123" from a temp dir
+// would send the PR to a place nobody can see.
+func slugFromRemote(remoteURL, forgeName string) (string, error) {
+	s := remoteURL
+	var path string
 	switch {
-	case strings.HasPrefix(s, "http://"), strings.HasPrefix(s, "https://"):
+	case strings.HasPrefix(s, "https://"), strings.HasPrefix(s, "http://"), strings.HasPrefix(s, "ssh://"):
 		i := strings.Index(s, "://")
-		s = s[i+3:]
-		// Drop host, keep path.
-		if j := strings.Index(s, "/"); j >= 0 {
-			s = s[j+1:]
+		rest := s[i+3:]
+		// Drop host (and any user@ before it), keep the path.
+		if j := strings.Index(rest, "/"); j >= 0 {
+			path = rest[j+1:]
 		} else {
-			return "", fmt.Errorf("cannot derive owner/repo from remote URL %q", url)
+			return "", fmt.Errorf("cannot derive a repository path from remote URL %q", redactURL(remoteURL))
 		}
 	case strings.HasPrefix(s, "file://"):
-		return "", fmt.Errorf("remote URL %q names no forge", url)
-	case strings.Contains(s, ":"): // git@host:owner/repo.git
+		return "", fmt.Errorf("remote URL %q names no forge", redactURL(remoteURL))
+	case strings.Contains(s, ":"): // SCP-style git@host:owner/repo.git
 		i := strings.Index(s, ":")
-		s = s[i+1:]
+		path = s[i+1:]
 	default:
-		return "", fmt.Errorf("remote URL %q names no forge (expected https://host/owner/repo or host:owner/repo)", url)
+		return "", fmt.Errorf("remote URL %q names no forge (expected https://host/owner/repo, ssh://host/owner/repo, or host:owner/repo)",
+			redactURL(remoteURL))
 	}
-	s = strings.TrimSuffix(s, ".git")
-	s = strings.Trim(s, "/")
-	parts := strings.Split(s, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", fmt.Errorf("cannot derive owner/repo from remote URL %q", url)
+	path = strings.TrimSuffix(path, ".git")
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for _, p := range parts {
+		if p == "" {
+			return "", fmt.Errorf("cannot derive a repository path from remote URL %q", redactURL(remoteURL))
+		}
 	}
-	return s, nil
+	if forgeName == "gitlab" && len(parts) >= 2 {
+		return strings.Join(parts, "/"), nil
+	}
+	if len(parts) != 2 {
+		return "", fmt.Errorf("%s repository path is owner/repo (two segments), got %q from remote URL %q",
+			forgeName, strings.Join(parts, "/"), redactURL(remoteURL))
+	}
+	return strings.Join(parts, "/"), nil
+}
+
+// redactURL masks credentials embedded in a URL before it reaches an error
+// message and stderr: https://user:token@host/path becomes https://***@host/path.
+// URLs git accepts (and this command therefore can receive) must never leak
+// their embedded token into logs.
+func redactURL(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.User == nil {
+		return s
+	}
+	u.User = url.User("***")
+	return u.String()
 }
 
 // remoteDefaultBranch asks the remote what its HEAD branch is, so the PR
@@ -340,7 +378,11 @@ func remoteDefaultBranch(repo *gitx.Repo, remote, authHeader string) (string, er
 	var out string
 	var err error
 	if authHeader != "" {
-		out, err = repo.RunWithToken(args, authHeader, authHeader)
+		remoteURL, urlErr := repo.RemoteURL(remote)
+		if urlErr != nil {
+			return "", urlErr
+		}
+		out, err = repo.RunAuthed(args, remoteURL, authHeader)
 	} else {
 		out, err = repo.Run(args...)
 	}
