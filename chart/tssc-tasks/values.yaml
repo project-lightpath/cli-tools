@@ -1,0 +1,9 @@
+# The tssc-cli-tools image, pinned by digest for reproducible TaskRuns. The
+# digest of each build is printed in the publish job's summary; bump it when
+# a new tssc build should be picked up. The tag is only a fallback used when
+# digest is empty.
+image:
+  repository: quay.io/project-lightpath/tssc-cli-tools
+  tag: latest
+  # digest of the `latest` tag (main @ b3096b5), a multi-arch manifest list
+  digest: sha256:fd4422753c848fbd832de7068c35666059eabc77548bd481100067f7dbcb7169
