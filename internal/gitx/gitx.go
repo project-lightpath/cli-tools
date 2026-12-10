@@ -186,7 +186,12 @@ func (r *Repo) IntegrateRemote(remote, branch, authHeader string) error {
 	if _, err := run("fetch", remote, branch); err != nil {
 		return fmt.Errorf("fetching %s/%s: %w", remote, branch, err)
 	}
-	if _, err := r.Run("rebase", "FETCH_HEAD"); err != nil {
+	// Rebasing replays the commits, so like Commit it needs an identity the
+	// pipeline's checkout does not have; give it the same one.
+	if _, err := r.Run(
+		"-c", "user.name=tssc-remediation",
+		"-c", "user.email=tssc-remediation@localhost",
+		"rebase", "FETCH_HEAD"); err != nil {
 		// Leave the checkout as it was; a half-finished rebase is worse
 		// than the failure that stopped it.
 		_, _ = r.Run("rebase", "--abort")

@@ -25,10 +25,10 @@ func newRepo(t *testing.T) (*Repo, string) {
 		}
 	}
 	run("init", "-b", "main")
-	// Repo-local identity, so commands run via Repo.Run (e.g. the rebase in
-	// IntegrateRemote) work even where no global git identity exists (CI).
-	run("config", "user.name", "t")
-	run("config", "user.email", "t@t")
+	// No identity is configured on purpose: the production code must work
+	// in pipeline checkouts that have none, so the tests must not mask that.
+	// Only the setup commands below get one, via the env vars above, the way
+	// Commit and IntegrateRemote pass -c flags for theirs.
 	if err := os.WriteFile(filepath.Join(dir, "pom.xml"), []byte("<project/>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
