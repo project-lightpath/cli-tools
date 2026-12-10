@@ -1,0 +1,229 @@
+// Package gitx runs git against a local checkout for the PR-creation
+// subcommand: branch, stage, commit, push.
+//
+// Everything is plain `git` via os/exec — no library — because the checkout
+// is already a git repository the pipeline cloned, and every operation here
+// is one git invocation. The one piece of policy is authentication: a token
+// is passed through git's environment-variable configuration
+// (GIT_CONFIG_COUNT), never on the command line, so it never appears in a
+// process listing or in an error message quoting the command.
+package gitx
+
+import (
+	"encoding/base64"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+// Repo is a git checkout.
+type Repo struct {
+	dir string
+}
+
+// Open verifies dir is inside a git repository and returns a handle to it.
+func Open(dir string) (*Repo, error) {
+	r := &Repo{dir: dir}
+	if _, err := r.Run("rev-parse", "--git-dir"); err != nil {
+		return nil, fmt.Errorf("%s is not a git repository: %w", dir, err)
+	}
+	return r, nil
+}
+
+// Run executes git with args in the repository and returns trimmed stdout.
+func (r *Repo) Run(args ...string) (string, error) {
+	return r.run(args, nil)
+}
+
+// RunAuthed executes git with an Authorization header scoped to remoteURL,
+// configured out-of-band through git's env-var configuration so the token
+// never appears in a process listing.
+//
+// The header key must carry the remote's full URL: git's URL matching
+// silently ignores broader forms (http.https://.extraHeader), which an
+// end-to-end GIT_CURL_VERBOSE trace confirmed -- the header just never got
+// sent. Scoped to the exact URL, git sends it.
+func (r *Repo) RunAuthed(args []string, remoteURL, authHeader string) (string, error) {
+	key := "http." + remoteURL + ".extraHeader"
+	out, err := r.run(args, func(cmd *exec.Cmd) {
+		cmd.Env = append(os.Environ(),
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0="+key,
+			"GIT_CONFIG_VALUE_0="+authHeader,
+		)
+	})
+	if err != nil {
+		return out, fmt.Errorf("%s", redact(err.Error(), authHeader))
+	}
+	return out, nil
+}
+
+func (r *Repo) run(args []string, setup func(*exec.Cmd)) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = r.dir
+	if setup != nil {
+		setup(cmd)
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func redact(s, secret string) string {
+	if secret == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "***")
+}
+
+// CurrentBranch returns the checked-out branch name ("HEAD" when detached).
+func (r *Repo) CurrentBranch() (string, error) {
+	return r.Run("rev-parse", "--abbrev-ref", "HEAD")
+}
+
+// CheckoutBranch puts the repository on branch. Already on it: nothing to
+// do. Otherwise the branch is (re)created at the current HEAD with checkout
+// -B: the start point is the commit we are standing on, so uncommitted
+// edits -- the manifest bump and generated tests -- carry across untouched.
+//
+// -B deliberately resets an existing local branch to HEAD: any commits it
+// held were pushed by a previous run and are re-integrated from the remote
+// by IntegrateRemote, so nothing is lost and local and pushed state cannot
+// diverge silently.
+func (r *Repo) CheckoutBranch(name string) error {
+	cur, err := r.CurrentBranch()
+	if err != nil {
+		return err
+	}
+	if cur == name {
+		return nil
+	}
+	_, err = r.Run("checkout", "-B", name)
+	return err
+}
+
+// Stage records paths (relative to the repo root) in the index. Empty paths
+// means "stage every change in the working tree" — the manifest bump and any
+// generated tests, without the caller having to enumerate them.
+func (r *Repo) Stage(paths []string) error {
+	args := append([]string{"add", "--"}, paths...)
+	if len(paths) == 0 {
+		args = []string{"add", "-A"}
+	}
+	_, err := r.Run(args...)
+	return err
+}
+
+// Commit commits the staged index. It reports whether a commit was made;
+// nothing to commit is not an error, it is a re-run.
+func (r *Repo) Commit(message string) (bool, error) {
+	// Check the index first, not the commit's failure: a clean index is
+	// proof of "nothing to commit", while sorting out a failed commit's
+	// stderr is locale-dependent guessing. git diff --cached --quiet exits
+	// 0 exactly when nothing is staged.
+	if _, err := r.Run("diff", "--cached", "--quiet"); err == nil {
+		return false, nil
+	}
+	// The pipeline runs without a configured identity; give git a
+	// deterministic one rather than depending on the checkout's config.
+	// A commit that fails with something staged is a real failure (hook
+	// rejection, index lock, bad identity) and is returned as-is.
+	args := []string{
+		"-c", "user.name=tssc-remediation",
+		"-c", "user.email=tssc-remediation@localhost",
+		"commit", "-m", message,
+	}
+	if _, err := r.Run(args...); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// RemoteURL returns the fetch URL of the named remote.
+func (r *Repo) RemoteURL(name string) (string, error) {
+	return r.Run("remote", "get-url", name)
+}
+
+// IntegrateRemote rebases the committed branch onto the remote's copy of the
+// same branch, when one exists, so the push that follows is a fast-forward.
+//
+// Without this, a re-run against a fresh clone recreates the branch from the
+// default branch and pushes a commit with no ancestor in common with the
+// pushed one -- git rejects the non-fast-forward and the remediation stalls.
+// Replaying this run's commit on top of the remote branch keeps the PR's
+// history growing forward instead.
+func (r *Repo) IntegrateRemote(remote, branch, authHeader string) error {
+	remoteURL, err := r.RemoteURL(remote)
+	if err != nil {
+		return fmt.Errorf("reading remote %q: %w", remote, err)
+	}
+	run := func(args ...string) (string, error) {
+		if authHeader != "" {
+			return r.RunAuthed(args, remoteURL, authHeader)
+		}
+		return r.Run(args...)
+	}
+
+	// No remote branch yet: the first run, nothing to integrate. Probing
+	// first (rather than catching the fetch's error) keeps "branch missing"
+	// distinct from "remote unreachable".
+	out, err := run("ls-remote", "--heads", remote, "refs/heads/"+branch)
+	if err != nil {
+		return fmt.Errorf("checking remote %s for branch %s: %w", remote, branch, err)
+	}
+	if out == "" {
+		return nil
+	}
+	if _, err := run("fetch", remote, branch); err != nil {
+		return fmt.Errorf("fetching %s/%s: %w", remote, branch, err)
+	}
+	// Rebasing replays the commits, so like Commit it needs an identity the
+	// pipeline's checkout does not have; give it the same one.
+	if _, err := r.Run(
+		"-c", "user.name=tssc-remediation",
+		"-c", "user.email=tssc-remediation@localhost",
+		"rebase", "FETCH_HEAD"); err != nil {
+		// Leave the checkout as it was; a half-finished rebase is worse
+		// than the failure that stopped it.
+		_, _ = r.Run("rebase", "--abort")
+		return fmt.Errorf("integrating this run's changes with the existing remote branch %s: %w "+
+			"(the branch moved in a way this run's changes conflict with)", branch, err)
+	}
+	return nil
+}
+
+// Push pushes the local branch to the same name on the remote. authHeader is
+// the Authorization header value git should use over HTTPS (see
+// BasicAuthHeader); empty means authenticate as the environment's user, which
+// is right for file:// and ssh:// remotes.
+func (r *Repo) Push(remote, branch, authHeader string) error {
+	remoteURL, err := r.RemoteURL(remote)
+	if err != nil {
+		return fmt.Errorf("reading remote %q: %w", remote, err)
+	}
+	refspec := fmt.Sprintf("refs/heads/%s:refs/heads/%s", branch, branch)
+	args := []string{"push", remote, refspec}
+	if authHeader != "" {
+		_, err = r.RunAuthed(args, remoteURL, authHeader)
+	} else {
+		_, err = r.Run(args...)
+	}
+	return err
+}
+
+// BasicAuthHeader is the Authorization header value git uses to push over
+// HTTPS with a forge token: the token carried as the password of a
+// placeholder user that each forge specifies. GitHub wants
+// "x-access-token", GitLab "oauth2"; the password is the token either way.
+func BasicAuthHeader(user, token string) string {
+	return "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token))
+}
