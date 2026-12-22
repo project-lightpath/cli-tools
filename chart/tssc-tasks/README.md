@@ -53,3 +53,8 @@ set `image.digest` to pin it to the exact digest printed in the release
 job's summary (the digest wins over the tag when both are set). The buildah
 and syft step images are digest-pinned in `values.yaml`; override
 `buildahImage` or `syftImage` to swap or upgrade either tool.
+
+Consumers that already install a Task named `buildah-rhtap` (as
+tssc-validated-pattern does from `pipelines/tasks/`) must set
+`buildahRhtap.enabled=false`: two Applications managing the same Task
+name in one namespace fight over the resource, and the specs differ.

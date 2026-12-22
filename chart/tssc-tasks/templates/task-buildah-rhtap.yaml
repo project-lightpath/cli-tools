@@ -2,6 +2,11 @@
      variable because the build step's script runs through Helm, which
      would otherwise treat the {{ .Name }}-style braces as its own
      template syntax and render an empty format ('':@'') into the task. */ -}}
+{{- /* Gated: consumers that already install a Task named buildah-rhtap
+     (tssc-validated-pattern installs one from pipelines/tasks/) disable
+     this via values, so two Argo Applications never fight over the same
+     resource. */ -}}
+{{- if .Values.buildahRhtap.enabled }}
 {{- $imagesFormat := "{{ .Name }}:{{ .Tag }}@{{ .Digest }}" -}}
 apiVersion: tekton.dev/v1
 kind: Task
@@ -250,3 +255,4 @@ spec:
   workspaces:
   - name: source
     description: Workspace containing the source code to build.
+{{- end }}
