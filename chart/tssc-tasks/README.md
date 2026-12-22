@@ -20,7 +20,10 @@ Tasks included:
   generated tests, when present) to a deterministic branch and open one
   pull request per CVE, via `tssc pr create`. Idempotent: an existing open
   remediation PR is updated in place. The step image is the tssc binary
-  image, which carries git for this task.
+  image, which carries git for this task. The forge token is read from a
+  Secret (key `token`) in the task's namespace: the name defaults to the
+  chart's `tokenSecretName` value (`forge-token`), and a pipeline can
+  override it per run through the task's `TOKEN_SECRET_NAME` param.
 
 ## Running the task
 
@@ -50,3 +53,8 @@ set `image.digest` to pin it to the exact digest printed in the release
 job's summary (the digest wins over the tag when both are set). The buildah
 and syft step images are digest-pinned in `values.yaml`; override
 `buildahImage` or `syftImage` to swap or upgrade either tool.
+
+Consumers that already install a Task named `buildah-rhtap` (as
+tssc-validated-pattern does from `pipelines/tasks/`) must set
+`buildahRhtap.enabled=false`: two Applications managing the same Task
+name in one namespace fight over the resource, and the specs differ.

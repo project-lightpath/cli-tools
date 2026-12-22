@@ -57,6 +57,13 @@ spec:
       type: string
       default: "false"
       description: Prepare the branch without pushing or opening a PR.
+    - name: TOKEN_SECRET_NAME
+      type: string
+      default: {{ .Values.tokenSecretName | default "forge-token" | quote }}
+      description: >-
+        Name of the Secret (key: token) holding the forge API token. It must
+        exist in the task's namespace. A pipeline overrides this per run to
+        select between per-repository tokens.
   results:
     - name: pr-url
       description: URL of the created or updated pull request.
@@ -90,5 +97,5 @@ spec:
         - name: FORGE_TOKEN
           valueFrom:
             secretKeyRef:
-              name: forge-token
+              name: $(params.TOKEN_SECRET_NAME)
               key: token
