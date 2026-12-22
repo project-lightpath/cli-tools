@@ -17,6 +17,12 @@ image:
   repository: quay.io/project-lightpath/tssc-cli-tools
   tag: "latest"
   digest: sha256:0bede8d4afefc232b667b575eb4104f3d0c824f998975c9190ba4ba37f703a1e
+# Name of the Secret (key: token) the tssc-pr-create task reads the forge
+# API token from. It must exist in the namespace the task runs in. The
+# value is the DEFAULT of the task's TOKEN_SECRET_NAME param, so a pipeline
+# can point each run at a different Secret (the tssc-validated-pattern
+# demo selects between per-repository tokens this way).
+tokenSecretName: forge-token
 # The buildah step image. Digest-pinned; bumping the digest upgrades buildah
 # without touching anything else.
 buildahImage: "registry.access.redhat.com/ubi9/buildah@sha256:4b82b66a71857c5167abd344cd63bebe3b8026b04b1f35fde4789868dae0af8d"

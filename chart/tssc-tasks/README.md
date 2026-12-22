@@ -20,7 +20,10 @@ Tasks included:
   generated tests, when present) to a deterministic branch and open one
   pull request per CVE, via `tssc pr create`. Idempotent: an existing open
   remediation PR is updated in place. The step image is the tssc binary
-  image, which carries git for this task.
+  image, which carries git for this task. The forge token is read from a
+  Secret (key `token`) in the task's namespace: the name defaults to the
+  chart's `tokenSecretName` value (`forge-token`), and a pipeline can
+  override it per run through the task's `TOKEN_SECRET_NAME` param.
 
 ## Running the task
 
